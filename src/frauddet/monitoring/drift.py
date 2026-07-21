@@ -9,10 +9,12 @@ PSI between a reference distribution and a current window:
 
     PSI = sum_over_bins (cur_pct - ref_pct) * ln(cur_pct / ref_pct)
 
-Bins are decile edges computed on the reference window. Empty bins are
-floored at a small epsilon: a bin with zero observed share would otherwise
-send the log term to infinity and one sparse bin would dominate the
-statistic (this happened; see the war story in the README).
+Bins are decile edges computed on the reference window, except for
+low-cardinality features, which are compared as exact-value categories;
+quantile edges collapse on binaries and the first version scored a ten
+point card-present shift as PSI 0.0 (see psi() below). Proportions are
+floored at a small epsilon so a bin with zero current share cannot send
+the log term to infinity.
 
 Conventional thresholds: PSI < 0.1 stable, 0.1 to 0.25 warning, > 0.25 action.
 """
