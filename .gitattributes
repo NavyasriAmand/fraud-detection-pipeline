@@ -1,0 +1,4 @@
+*.sql linguist-detectable
+*.yml linguist-detectable
+*.yaml linguist-detectable
+Dockerfile linguist-detectable

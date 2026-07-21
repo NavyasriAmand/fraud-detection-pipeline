@@ -1,0 +1,37 @@
+data:
+  n_customers: 8000
+  n_days: 120
+  txns_per_day: 2100
+  fraud_rate: 0.014
+  drift_start_day: 100
+  seed: 42
+  output_dir: data/generated
+
+split:
+  train_end_day: 70
+  valid_end_day: 90
+  test_end_day: 99
+
+features:
+  velocity_windows_hours: [1, 24]
+  target_encode_smoothing: 20.0
+
+model:
+  seed: 42
+  early_stopping_rounds: 50
+  num_boost_round: 600
+  learning_rate: 0.05
+
+cost:
+  review_cost_usd: 75.0
+  # False negative cost is the transaction amount itself (dollars lost).
+
+threshold:
+  grid_points: 199
+
+drift:
+  psi_warn: 0.1
+  psi_alert: 0.25
+  n_bins: 10
+
+artifacts_dir: artifacts
