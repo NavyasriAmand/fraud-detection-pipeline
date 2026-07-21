@@ -1,0 +1,10 @@
+{
+  "generate_seconds": 4.87,
+  "n_rows": 252818,
+  "feature_build_pandas_seconds": 6.7,
+  "feature_build_spark_local_seconds": 12.79,
+  "spark_note": "local[*] single machine; Spark pays JVM and shuffle overhead here and wins only at data sizes pandas cannot hold, which is the point of keeping both",
+  "batch_scoring_rows": 252818,
+  "batch_scoring_seconds": 0.773,
+  "batch_scoring_rows_per_second": 326987
+}
