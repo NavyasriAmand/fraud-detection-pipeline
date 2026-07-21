@@ -13,8 +13,7 @@ import pytest
 
 from frauddet.data.generator import CATEGORIES, GeneratorParams, generate
 from frauddet.eval.metrics import summarize
-from frauddet.features.build import (apply_features, feature_columns,
-                                     fit_category_risk, split_by_day,
+from frauddet.features.build import (apply_features, fit_category_risk, split_by_day,
                                      velocity_features)
 from frauddet.models.threshold import (cost_at_threshold, f1_optimal_threshold,
                                        optimize)

@@ -5,7 +5,6 @@ disagree, one of them is silently corrupting training data at scale.
 """
 
 import numpy as np
-import pandas as pd
 import pytest
 
 pyspark = pytest.importorskip("pyspark")
