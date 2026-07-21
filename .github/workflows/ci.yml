@@ -24,6 +24,7 @@ jobs:
 
   test-spark-parity:
     runs-on: ubuntu-latest
+    timeout-minutes: 25
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -33,7 +34,13 @@ jobs:
         with:
           distribution: temurin
           java-version: "17"
-      - name: Install with spark extra
-        run: pip install -e ".[dev,spark]"
+      - name: Upgrade build tooling
+        # pyspark ships as an sdist; a current pip, setuptools, and wheel
+        # make the wheel build reliable on a fresh runner.
+        run: python -m pip install --upgrade pip setuptools wheel
+      - name: Install package
+        run: pip install -e ".[dev]"
+      - name: Install pyspark (own step so a build failure is unambiguous)
+        run: pip install "pyspark==3.5.4"
       - name: Parity test only
         run: pytest tests/test_spark_parity.py -q
