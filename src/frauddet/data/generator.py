@@ -71,6 +71,7 @@ def _legit_day(rng: np.random.Generator, day: int, n: int, n_customers: int,
         "is_card_present": rng.random(n) < 0.62,
         "device_change": rng.random(n) < 0.03,
         "geo_distance_km": np.round(np.abs(rng.exponential(scale=8.0, size=n)), 1),
+        "minute": rng.integers(0, 60, size=n),
         "is_fraud": 0,
         "fraud_archetype": "none",
     })
@@ -78,48 +79,66 @@ def _legit_day(rng: np.random.Generator, day: int, n: int, n_customers: int,
 
 def _fraud_day(rng: np.random.Generator, day: int, n: int, n_customers: int,
                drifted: bool) -> pd.DataFrame:
-    archetype = rng.choice(len(FRAUD_ARCHETYPES), size=n,
-                           p=[0.45, 0.35, 0.20] if not drifted else [0.30, 0.30, 0.40])
-    customers = rng.integers(0, n_customers, size=n)
-    rows = {
-        "day": np.full(n, day), "hour": np.zeros(n, dtype=int),
-        "customer_id": customers,
-        "category_id": np.zeros(n, dtype=int), "amount": np.zeros(n),
-        "is_card_present": np.zeros(n, dtype=bool),
-        "device_change": np.zeros(n, dtype=bool),
-        "geo_distance_km": np.zeros(n), "is_fraud": np.ones(n, dtype=int),
-        "fraud_archetype": np.array(FRAUD_ARCHETYPES)[archetype],
-    }
-    for i in range(n):
-        a = FRAUD_ARCHETYPES[archetype[i]]
+    """Fraud for one day. card_testing is generated as per-card bursts of
+    4 to 8 rapid small transactions, because velocity on a single card is
+    the defining signature of that archetype. The other archetypes are
+    single transactions."""
+    p = [0.45, 0.35, 0.20] if not drifted else [0.30, 0.30, 0.40]
+    rows: list[dict] = []
+    budget = n
+    while budget > 0:
+        a = FRAUD_ARCHETYPES[int(rng.choice(3, p=p))]
         if a == "card_testing":
-            rows["hour"][i] = int(rng.choice([0, 1, 2, 3, 4, 23]))
-            rows["category_id"][i] = CATEGORIES.index(
-                "digital_goods" if not drifted else "online_retail")
-            rows["amount"][i] = round(float(rng.uniform(0.5, 9.5)), 2)
-            rows["is_card_present"][i] = False
-            rows["device_change"][i] = bool(rng.random() < 0.35)
-            rows["geo_distance_km"][i] = round(float(rng.exponential(400)), 1)
+            burst = int(min(budget, rng.integers(4, 9)))
+            victim = int(rng.integers(0, n_customers))
+            hour = int(rng.choice([0, 1, 2, 3, 4, 23]))
+            start_min = int(rng.integers(0, 45))
+            dev = bool(rng.random() < 0.35)
+            geo = round(float(rng.exponential(400)), 1)
+            cat = CATEGORIES.index("digital_goods" if not drifted else "online_retail")
+            for j in range(burst):
+                rows.append({
+                    "day": day, "hour": hour, "customer_id": victim,
+                    "category_id": cat,
+                    "amount": round(float(rng.uniform(0.5, 9.5)), 2),
+                    "is_card_present": False, "device_change": dev,
+                    "geo_distance_km": geo,
+                    "minute": min(start_min + j * int(rng.integers(1, 3)), 59),
+                    "is_fraud": 1, "fraud_archetype": "card_testing",
+                })
+            budget -= burst
         elif a == "account_takeover":
-            rows["hour"][i] = int(rng.integers(0, 24))
-            rows["category_id"][i] = CATEGORIES.index(
-                str(rng.choice(["electronics", "jewelry", "travel"])))
             amt = float(rng.lognormal(6.1, 0.5))
             if drifted:
                 amt *= 0.55  # adapted: stay under review radar
-            rows["amount"][i] = round(amt, 2)
-            rows["is_card_present"][i] = bool(rng.random() < (0.05 if not drifted else 0.35))
-            rows["device_change"][i] = bool(rng.random() < 0.85)
-            rows["geo_distance_km"][i] = round(float(rng.uniform(300, 9000)), 1)
+            rows.append({
+                "day": day, "hour": int(rng.integers(0, 24)),
+                "customer_id": int(rng.integers(0, n_customers)),
+                "category_id": CATEGORIES.index(
+                    str(rng.choice(["electronics", "jewelry", "travel"]))),
+                "amount": round(amt, 2),
+                "is_card_present": bool(rng.random() < (0.05 if not drifted else 0.35)),
+                "device_change": bool(rng.random() < 0.85),
+                "geo_distance_km": round(float(rng.uniform(300, 9000)), 1),
+                "minute": int(rng.integers(0, 60)),
+                "is_fraud": 1, "fraud_archetype": "account_takeover",
+            })
+            budget -= 1
         else:  # limit_probing
-            rows["hour"][i] = int(rng.integers(8, 22))
-            rows["category_id"][i] = CATEGORIES.index(
-                str(rng.choice(["electronics", "apparel", "online_retail"])))
             limit = float(rng.choice([200, 500, 1000]))
-            rows["amount"][i] = round(limit - float(rng.uniform(0.5, 6.0)), 2)
-            rows["is_card_present"][i] = bool(rng.random() < 0.4)
-            rows["device_change"][i] = bool(rng.random() < 0.15)
-            rows["geo_distance_km"][i] = round(float(rng.exponential(60)), 1)
+            rows.append({
+                "day": day, "hour": int(rng.integers(8, 22)),
+                "customer_id": int(rng.integers(0, n_customers)),
+                "category_id": CATEGORIES.index(
+                    str(rng.choice(["electronics", "apparel", "online_retail"]))),
+                "amount": round(limit - float(rng.uniform(0.5, 6.0)), 2),
+                "is_card_present": bool(rng.random() < 0.4),
+                "device_change": bool(rng.random() < 0.15),
+                "geo_distance_km": round(float(rng.exponential(60)), 1),
+                "minute": int(rng.integers(8, 60)),
+                "is_fraud": 1, "fraud_archetype": "limit_probing",
+            })
+            budget -= 1
     return pd.DataFrame(rows)
 
 
@@ -142,13 +161,13 @@ def generate(params: GeneratorParams) -> pd.DataFrame:
         frames.append(_fraud_day(rng, day, n_fraud, params.n_customers, drifted))
 
     frame = pd.concat(frames, ignore_index=True)
-    minute = rng.integers(0, 60, size=len(frame))
     second = rng.integers(0, 60, size=len(frame))
     frame["ts"] = (pd.Timestamp("2025-09-01")
                    + pd.to_timedelta(frame["day"] - 1, unit="D")
                    + pd.to_timedelta(frame["hour"], unit="h")
-                   + pd.to_timedelta(minute, unit="m")
+                   + pd.to_timedelta(frame["minute"], unit="m")
                    + pd.to_timedelta(second, unit="s"))
+    frame = frame.drop(columns=["minute"])
     frame = frame.sort_values("ts", kind="stable").reset_index(drop=True)
     frame.insert(0, "txn_id", np.arange(len(frame)))
     frame["category"] = frame["category_id"].map(dict(enumerate(CATEGORIES)))
