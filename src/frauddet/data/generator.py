@@ -1,0 +1,165 @@
+"""Synthetic card-transaction stream with labeled fraud and a drift window.
+
+Design goals (see docs/adr/0002 in the recommender repo for the general
+argument for synthetic data; here the drift window is the addition):
+
+- Legit behavior: each customer has a home merchant-category mix, lognormal
+  amounts per category, mostly daytime activity, and low geo distance.
+- Fraud is a mixture of three archetypes with distinct signatures:
+    card_testing:      bursts of small online amounts at night, high velocity
+    account_takeover:  device change, large geo distance, large amounts
+    limit_probing:     amounts clustered just under a round authorization limit
+- Drift: from `drift_start_day`, fraudsters adapt (smaller amounts, more
+  card-present, category shift) and legit volume inflates slightly. The
+  monitoring module must catch this without labels.
+
+Everything is seeded and deterministic.
+"""
+
+from __future__ import annotations
+
+import logging
+from dataclasses import dataclass
+from pathlib import Path
+
+import numpy as np
+import pandas as pd
+
+logger = logging.getLogger(__name__)
+
+CATEGORIES = [
+    "grocery", "fuel", "restaurant", "online_retail", "electronics",
+    "travel", "entertainment", "pharmacy", "utilities", "apparel",
+    "digital_goods", "jewelry",
+]
+
+FRAUD_ARCHETYPES = ("card_testing", "account_takeover", "limit_probing")
+
+
+@dataclass(frozen=True)
+class GeneratorParams:
+    n_customers: int
+    n_days: int
+    txns_per_day: int
+    fraud_rate: float
+    drift_start_day: int
+    seed: int
+
+    def validate(self) -> None:
+        if self.n_customers <= 0 or self.n_days <= 0 or self.txns_per_day <= 0:
+            raise ValueError("n_customers, n_days, txns_per_day must be positive")
+        if not 0.0 < self.fraud_rate < 0.5:
+            raise ValueError("fraud_rate must be in (0, 0.5)")
+        if not 0 < self.drift_start_day <= self.n_days:
+            raise ValueError("drift_start_day must fall inside the simulated range")
+
+
+def _legit_day(rng: np.random.Generator, day: int, n: int, n_customers: int,
+               cust_cat_pref: np.ndarray, drifted: bool) -> pd.DataFrame:
+    customers = rng.integers(0, n_customers, size=n)
+    cats = np.array([rng.choice(len(CATEGORIES), p=cust_cat_pref[c]) for c in customers])
+    base_amount = rng.lognormal(mean=3.4, sigma=0.85, size=n)
+    if drifted:
+        base_amount *= 1.06  # mild inflation shift in the drift window
+    hours = np.clip(rng.normal(loc=14, scale=4.2, size=n), 0, 23).astype(int)
+    return pd.DataFrame({
+        "day": day,
+        "hour": hours,
+        "customer_id": customers,
+        "category_id": cats,
+        "amount": np.round(base_amount, 2),
+        "is_card_present": rng.random(n) < 0.62,
+        "device_change": rng.random(n) < 0.03,
+        "geo_distance_km": np.round(np.abs(rng.exponential(scale=8.0, size=n)), 1),
+        "is_fraud": 0,
+        "fraud_archetype": "none",
+    })
+
+
+def _fraud_day(rng: np.random.Generator, day: int, n: int, n_customers: int,
+               drifted: bool) -> pd.DataFrame:
+    archetype = rng.choice(len(FRAUD_ARCHETYPES), size=n,
+                           p=[0.45, 0.35, 0.20] if not drifted else [0.30, 0.30, 0.40])
+    customers = rng.integers(0, n_customers, size=n)
+    rows = {
+        "day": np.full(n, day), "hour": np.zeros(n, dtype=int),
+        "customer_id": customers,
+        "category_id": np.zeros(n, dtype=int), "amount": np.zeros(n),
+        "is_card_present": np.zeros(n, dtype=bool),
+        "device_change": np.zeros(n, dtype=bool),
+        "geo_distance_km": np.zeros(n), "is_fraud": np.ones(n, dtype=int),
+        "fraud_archetype": np.array(FRAUD_ARCHETYPES)[archetype],
+    }
+    for i in range(n):
+        a = FRAUD_ARCHETYPES[archetype[i]]
+        if a == "card_testing":
+            rows["hour"][i] = int(rng.choice([0, 1, 2, 3, 4, 23]))
+            rows["category_id"][i] = CATEGORIES.index(
+                "digital_goods" if not drifted else "online_retail")
+            rows["amount"][i] = round(float(rng.uniform(0.5, 9.5)), 2)
+            rows["is_card_present"][i] = False
+            rows["device_change"][i] = bool(rng.random() < 0.35)
+            rows["geo_distance_km"][i] = round(float(rng.exponential(400)), 1)
+        elif a == "account_takeover":
+            rows["hour"][i] = int(rng.integers(0, 24))
+            rows["category_id"][i] = CATEGORIES.index(
+                str(rng.choice(["electronics", "jewelry", "travel"])))
+            amt = float(rng.lognormal(6.1, 0.5))
+            if drifted:
+                amt *= 0.55  # adapted: stay under review radar
+            rows["amount"][i] = round(amt, 2)
+            rows["is_card_present"][i] = bool(rng.random() < (0.05 if not drifted else 0.35))
+            rows["device_change"][i] = bool(rng.random() < 0.85)
+            rows["geo_distance_km"][i] = round(float(rng.uniform(300, 9000)), 1)
+        else:  # limit_probing
+            rows["hour"][i] = int(rng.integers(8, 22))
+            rows["category_id"][i] = CATEGORIES.index(
+                str(rng.choice(["electronics", "apparel", "online_retail"])))
+            limit = float(rng.choice([200, 500, 1000]))
+            rows["amount"][i] = round(limit - float(rng.uniform(0.5, 6.0)), 2)
+            rows["is_card_present"][i] = bool(rng.random() < 0.4)
+            rows["device_change"][i] = bool(rng.random() < 0.15)
+            rows["geo_distance_km"][i] = round(float(rng.exponential(60)), 1)
+    return pd.DataFrame(rows)
+
+
+def generate(params: GeneratorParams) -> pd.DataFrame:
+    """Return the full labeled transaction frame sorted by (day, hour)."""
+    params.validate()
+    rng = np.random.default_rng(params.seed)
+
+    # Customer category preferences: sharp Dirichlet so customers are habitual.
+    cust_cat_pref = rng.dirichlet(alpha=np.full(len(CATEGORIES), 0.25),
+                                  size=params.n_customers)
+
+    frames: list[pd.DataFrame] = []
+    for day in range(1, params.n_days + 1):
+        drifted = day >= params.drift_start_day
+        n_total = int(params.txns_per_day * (1.0 + rng.normal(0, 0.05)))
+        n_fraud = rng.binomial(n_total, params.fraud_rate)
+        frames.append(_legit_day(rng, day, n_total - n_fraud, params.n_customers,
+                                 cust_cat_pref, drifted))
+        frames.append(_fraud_day(rng, day, n_fraud, params.n_customers, drifted))
+
+    frame = pd.concat(frames, ignore_index=True)
+    minute = rng.integers(0, 60, size=len(frame))
+    second = rng.integers(0, 60, size=len(frame))
+    frame["ts"] = (pd.Timestamp("2025-09-01")
+                   + pd.to_timedelta(frame["day"] - 1, unit="D")
+                   + pd.to_timedelta(frame["hour"], unit="h")
+                   + pd.to_timedelta(minute, unit="m")
+                   + pd.to_timedelta(second, unit="s"))
+    frame = frame.sort_values("ts", kind="stable").reset_index(drop=True)
+    frame.insert(0, "txn_id", np.arange(len(frame)))
+    frame["category"] = frame["category_id"].map(dict(enumerate(CATEGORIES)))
+    logger.info("generated %d transactions, fraud rate %.3f",
+                len(frame), frame["is_fraud"].mean())
+    return frame
+
+
+def write_dataset(frame: pd.DataFrame, output_dir: str | Path) -> Path:
+    out = Path(output_dir)
+    out.mkdir(parents=True, exist_ok=True)
+    path = out / "transactions.parquet"
+    frame.to_parquet(path, index=False)
+    return path
