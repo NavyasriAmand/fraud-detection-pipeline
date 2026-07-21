@@ -64,12 +64,19 @@ def velocity_features(frame: pd.DataFrame, windows_hours: tuple[int, ...]) -> pd
             n = len(grp)
             left = 0
             csum = np.concatenate([[0.0], np.cumsum(am)])
+            # First index of each timestamp's tie group: the window is the
+            # strictly past interval (t - w, t). Rows sharing this row's
+            # exact timestamp are concurrent, not past, and counting them
+            # would depend on sort order, which a distributed engine does
+            # not guarantee. The Spark job's rangeBetween(-(w-1), -1) has
+            # the same semantics; the parity test pins them together.
+            first_eq = np.searchsorted(ts, ts, side="left")
             for i in range(n):
                 lo = ts[i] - delta.to_numpy()
                 while ts[left] <= lo:
                     left += 1
-                cnts[pos + i] = i - left
-                amts[pos + i] = csum[i] - csum[left]
+                cnts[pos + i] = first_eq[i] - left
+                amts[pos + i] = csum[first_eq[i]] - csum[left]
             pos += n
         out_cols[f"vel_cnt_{w}h"] = cnts
         out_cols[f"vel_amt_{w}h"] = amts
