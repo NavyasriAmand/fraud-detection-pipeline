@@ -92,7 +92,7 @@ The drift window simulates both sides of a real Q4: legit traffic shifts toward 
 
 ```bash
 pip install -e ".[dev]"
-python -m frauddet.pipeline            # full run, about 30s: data to exports
+python -m frauddet.pipeline            # full run, under a minute: data to exports
 pytest -q                              # 26 tests, 92 percent coverage
 python benchmark/run_benchmark.py      # throughput numbers on your machine
 ```
